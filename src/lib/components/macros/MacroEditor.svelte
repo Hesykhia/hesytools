@@ -149,26 +149,6 @@
           {/snippet}
         </Popover>
         <OnlyInChip value={m.onlyIn} onchange={(v) => (m.onlyIn = v)} what="keys or clicks" />
-        {#if m.onlyIn}
-          <Popover width={310}>
-            {#snippet trigger({ toggle, open })}
-              <button class="chip" class:open onclick={toggle}>{m.bringForward ? "and bring it forward when needed" : "and wait while it's behind"}</button>
-            {/snippet}
-            {#snippet children({ close })}
-              <button class="menu-item two" class:on={!m.bringForward} onclick={() => ((m.bringForward = false), close())}>
-                Wait while it's behind
-                <small>Pauses until you click back into it.</small>
-              </button>
-              <button class="menu-item two" class:on={m.bringForward} onclick={() => ((m.bringForward = true), close())}>
-                Bring it forward when needed
-                <small>
-                  Keeps going while you use another window or screen. For each burst of steps it brings the app to the
-                  front, then hands focus and your cursor back. Your mouse and keys pause for that moment.
-                </small>
-              </button>
-            {/snippet}
-          </Popover>
-        {/if}
       </p>
 
       <div class="hotkey-row">
@@ -371,17 +351,6 @@
   }
   .menu-item.on {
     color: var(--violet-2);
-  }
-  .menu-item.two {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-  }
-  .menu-item small {
-    font-size: 12px;
-    font-weight: 450;
-    line-height: 1.4;
-    color: var(--text-3);
   }
   .menu-item.times {
     color: var(--text-2);

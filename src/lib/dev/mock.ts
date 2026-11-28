@@ -92,8 +92,6 @@ let macros: Macro[] = [
     speed: 1,
     repeat: 0,
     hotkey: "F7",
-    onlyIn: { exe: "RobloxPlayerBeta.exe", title: "Roblox" },
-    bringForward: true,
     updatedAt: 3,
     steps: [
       { type: "key", key: "L", action: "tap", holdMs: 30 },
