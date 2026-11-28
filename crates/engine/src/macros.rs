@@ -446,6 +446,9 @@ pub fn is_paused() -> bool {
 
 /// How often a paused macro checks whether it may carry on.
 const PAUSE_POLL: Duration = Duration::from_millis(20);
+/// Pause between landing on a click spot and pressing: about two frames at
+/// 60 fps, so the game has seen the cursor arrive.
+const CLICK_SETTLE: Duration = Duration::from_millis(35);
 /// Waits are sliced this fine so a pause lands quickly even mid-wait.
 const WAIT_SLICE: Duration = Duration::from_millis(25);
 
@@ -704,7 +707,14 @@ impl Player<'_> {
             Step::Click { button, action, hold_ms, at, at_found } => {
                 let at = if *at_found { self.found.or(*at) } else { *at };
                 if let Some((x, y)) = at {
-                    self.send(&[input::move_abs_event(x, y)]);
+                    // Games (Roblox especially) only update which button is
+                    // under the cursor on a frame where the mouse moved, so a
+                    // jump-and-press in the same instant can hit nothing.
+                    // Land with a 1px nudge, then give it a couple of frames.
+                    self.send(&[input::move_abs_event(x + 1, y), input::move_abs_event(x, y)]);
+                    if !self.waiter.wait(CLICK_SETTLE) {
+                        return false;
+                    }
                 }
                 match action {
                     PressAction::Tap => {
