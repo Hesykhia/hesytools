@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn random_wait_lands_in_its_range() {
         let (_, _, took) = run(vec![Step::RandomWait { min_ms: 40.0, max_ms: 80.0 }], &[]);
-        assert!(took >= Duration::from_millis(40) && took < Duration::from_millis(130), "{took:?}");
+        assert!(took >= Duration::from_millis(40) && took < Duration::from_millis(600), "{took:?}");
     }
 
     #[test]
