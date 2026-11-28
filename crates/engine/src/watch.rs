@@ -235,11 +235,14 @@ fn empty(capture_ms: f64) -> Check {
     }
 }
 
+/// Spaces are ignored on both sides: OCR often drops or adds them, so
+/// "20 Skips" read as "20Skips" still matches "20 s".
 fn contains_any(haystack: &str, phrases: &str, digits_after: Option<u32>) -> bool {
-    let hay = normalize(haystack);
+    let unspaced = |s: &str| normalize(s).replace(' ', "");
+    let hay = unspaced(haystack);
     phrases
         .split(',')
-        .map(normalize)
+        .map(unspaced)
         .filter(|p| !p.is_empty())
         .any(|p| phrase_matches(&hay, &p, digits_after))
 }
@@ -406,6 +409,8 @@ mod tests {
         assert!(contains_any("Rebirth\nREADY!", "ready", None));
         assert!(contains_any("Press  Start", "nope, press start", None));
         assert!(!contains_any("Loading", "ready, done", None));
+        assert!(contains_any("20Skips", "20 S", Some(0)));
+        assert!(contains_any("2 0 Skips", "20 skips", None));
         assert!(compare(1.25e25, Cmp::Equal, 1.25e25));
         assert!(compare(10.0, Cmp::AtLeast, 10.0));
     }
