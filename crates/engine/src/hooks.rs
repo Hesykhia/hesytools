@@ -12,10 +12,11 @@ use crate::keys::{Key, MouseButton};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +156,25 @@ fn should_swallow(code: u32, down: bool, is_modifier: bool) -> bool {
     take
 }
 
+/// Tick count until which the user's own presses, moves and scrolls are held
+/// back (0 = not holding). Releases always pass, so nothing gets stuck down.
+/// A deadline rather than a flag, so a crash can't leave input blocked.
+static HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Hold back the user's physical input for `d` (None stops). Used while a
+/// macro briefly borrows another app, so the cursor doesn't fight them.
+/// Our own events, other tools' events and hotkeys still work.
+pub fn hold_physical(d: Option<std::time::Duration>) {
+    hub();
+    let until = d.map_or(0, |d| unsafe { GetTickCount64() } + d.as_millis() as u64);
+    HOLD_UNTIL.store(until, Ordering::SeqCst);
+}
+
+fn holding_physical() -> bool {
+    let until = HOLD_UNTIL.load(Ordering::Relaxed);
+    until != 0 && unsafe { GetTickCount64() } < until
+}
+
 static PICKING: AtomicBool = AtomicBool::new(false);
 static PICK_TX: Mutex<Option<Sender<Option<(i32, i32)>>>> = Mutex::new(None);
 static SWALLOW_LEFT_UP: AtomicBool = AtomicBool::new(false);
@@ -239,6 +259,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         if !ours && should_swallow(k.vkCode, down, key.modifier().is_some()) {
             return LRESULT(1);
         }
+        if down && !ours && !k.flags.contains(LLKHF_INJECTED) && holding_physical() {
+            return LRESULT(1);
+        }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
@@ -256,13 +279,14 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 return LRESULT(1);
             }
         }
+        let held = !input::is_ours(m.dwExtraInfo) && (m.flags & LLMHF_INJECTED) == 0 && holding_physical();
         let hi = (m.mouseData >> 16) as u16;
         let xbtn = if hi == XBUTTON1 { MouseButton::X1 } else { MouseButton::X2 };
         let kind = match wparam.0 as u32 {
             WM_MOUSEMOVE => {
                 let h = HUB.get();
                 if h.is_none_or(|h| h.move_subs.load(Ordering::Relaxed) == 0) {
-                    return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                    return if held { LRESULT(1) } else { unsafe { CallNextHookEx(None, code, wparam, lparam) } };
                 }
                 Some(InputKind::Move)
             }
@@ -288,6 +312,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 foreign_injected: !ours && (m.flags & LLMHF_INJECTED) != 0,
                 at: Instant::now(),
             });
+            if held && matches!(kind, InputKind::Move | InputKind::Wheel { .. } | InputKind::Button { down: true, .. }) {
+                return LRESULT(1);
+            }
             // Bound mouse buttons take over too (never the left button).
             if let InputKind::Button { button, down } = kind {
                 if !ours && button != MouseButton::Left && should_swallow(mouse_code(button), down, false) {

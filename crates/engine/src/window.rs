@@ -113,6 +113,37 @@ pub fn rect(handle: isize) -> Option<(i32, i32, u32, u32)> {
     }
 }
 
+/// Make a window the one in front with keyboard focus. Windows normally
+/// refuses this to background programs, so we briefly share input state with
+/// whatever is in front now. True if it worked.
+pub fn bring_to_front(handle: isize) -> bool {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    unsafe {
+        let hwnd = HWND(handle as *mut _);
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        if fg == hwnd {
+            return true;
+        }
+        let me = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(fg, None);
+        let attached = theirs != 0 && theirs != me && AttachThreadInput(me, theirs, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+        if attached {
+            let _ = AttachThreadInput(me, theirs, false);
+        }
+        GetForegroundWindow() == hwnd
+    }
+}
+
 pub fn is_minimized(handle: isize) -> bool {
     unsafe { IsIconic(HWND(handle as *mut _)).as_bool() }
 }

@@ -156,6 +156,10 @@ pub struct Macro {
     /// Only send input while this app is in front (and, for mouse steps,
     /// under the pointer); otherwise wait for it.
     pub only_in: Option<crate::window::WindowTarget>,
+    /// With `only_in`: instead of waiting while that app is behind, bring it
+    /// to the front for the steps that need it, then hand focus and the
+    /// cursor back.
+    pub bring_forward: bool,
     /// Unix millis, for sorting.
     pub updated_at: u64,
 }
@@ -170,6 +174,7 @@ impl Default for Macro {
             repeat: 1,
             hotkey: None,
             only_in: None,
+            bring_forward: false,
             updated_at: 0,
         }
     }
@@ -446,6 +451,20 @@ pub fn is_paused() -> bool {
 
 /// How often a paused macro checks whether it may carry on.
 const PAUSE_POLL: Duration = Duration::from_millis(20);
+/// After bringing an app forward, before sending it anything.
+const FOCUS_SETTLE: Duration = Duration::from_millis(80);
+/// Waits at least this long hand focus back first.
+const GIVE_BACK_AFTER: Duration = Duration::from_millis(300);
+/// Longest stretch an app is kept in front; then the user gets a turn.
+const BORROW_MAX: Duration = Duration::from_millis(2500);
+const BORROW_BREATHER: Duration = Duration::from_millis(400);
+/// How long each step keeps the user's input held back. Renewed every step,
+/// so it only runs out if playback stalls or crashes.
+const HOLD_LEASE: Duration = Duration::from_millis(3000);
+const BORROW_RETRY: Duration = Duration::from_millis(500);
+/// Longest wait for the user to let go of the left button or a modifier
+/// before an app is brought forward.
+const MODS_PATIENCE: Duration = Duration::from_millis(1500);
 /// Pause between landing on a click spot and pressing: about two frames at
 /// 60 fps, so the game has seen the cursor arrive.
 const CLICK_SETTLE: Duration = Duration::from_millis(35);
@@ -472,6 +491,8 @@ pub fn play_with(
     let mut p = Player {
         waiter,
         lock: m.only_in.clone().map(crate::applock::AppLock::new),
+        bring_forward: m.bring_forward && m.only_in.is_some(),
+        borrow: None,
         on_wait: &mut on_wait,
         resolve,
         depth: 0,
@@ -506,6 +527,7 @@ pub fn play_with(
         }
     };
     p.release_all();
+    p.give_back();
     PlayResult { finished, iterations: iteration, blocked: p.blocked, error: p.error }
 }
 
@@ -529,9 +551,18 @@ enum Sends {
     MouseAt(Option<(i32, i32)>),
 }
 
+/// The app was brought forward for some steps; where to hand back to.
+struct Borrow {
+    prev: isize,
+    cursor: (i32, i32),
+    since: Instant,
+}
+
 struct Player<'a> {
     waiter: &'a Waiter,
     lock: Option<crate::applock::AppLock>,
+    bring_forward: bool,
+    borrow: Option<Borrow>,
     on_wait: &'a mut dyn FnMut(bool),
     /// Looks up a saved macro for Run macro steps.
     resolve: &'a dyn Fn(&str) -> Option<Macro>,
@@ -557,6 +588,9 @@ impl Player<'_> {
     fn wait(&mut self, d: Duration) -> bool {
         if d.is_zero() {
             return !self.waiter.is_cancelled();
+        }
+        if d >= GIVE_BACK_AFTER && self.nothing_held() {
+            self.give_back();
         }
         // Count only time spent unpaused, so a 10 s wait is still 10 s of
         // waiting once it resumes.
@@ -614,9 +648,23 @@ impl Player<'_> {
     /// Wait until nothing is stopping `sends`, letting go of held keys and
     /// buttons meanwhile. Returns false if cancelled.
     fn hold(&mut self, sends: Sends) -> bool {
-        let (blocked, mut waiting_app) = self.blocked(sends);
+        let (mut blocked, mut waiting_app) = self.blocked(sends);
         if !blocked {
             return true;
+        }
+        if is_paused() {
+            self.give_back();
+        }
+        let mut last_try = Instant::now();
+        if waiting_app && self.can_borrow(sends) {
+            if !self.borrow_focus() {
+                return false;
+            }
+            (blocked, waiting_app) = self.blocked(sends);
+            if !blocked {
+                return true;
+            }
+            last_try = Instant::now();
         }
         if waiting_app {
             (self.on_wait)(true);
@@ -638,6 +686,14 @@ impl Player<'_> {
                 waiting_app = app;
                 (self.on_wait)(app);
             }
+            if app && self.can_borrow(sends) && last_try.elapsed() >= BORROW_RETRY {
+                last_try = Instant::now();
+                if !self.borrow_focus() {
+                    (self.on_wait)(false);
+                    return false;
+                }
+                continue;
+            }
             if !self.waiter.wait(PAUSE_POLL) {
                 if waiting_app {
                     (self.on_wait)(false);
@@ -657,6 +713,64 @@ impl Player<'_> {
         true
     }
 
+    fn nothing_held(&self) -> bool {
+        self.held_keys.is_empty() && self.held_buttons.is_empty()
+    }
+
+    fn can_borrow(&self, sends: Sends) -> bool {
+        self.bring_forward && !matches!(sends, Sends::Nothing) && !is_paused()
+    }
+
+    /// Bring the macro's app to the front for the coming steps, holding the
+    /// user's own input back meanwhile. Waits first (briefly) while they hold
+    /// the left button or a modifier, so a drag or shortcut isn't cut in half
+    /// and Ctrl+key doesn't reach the game.
+    /// Returns false if cancelled.
+    fn borrow_focus(&mut self) -> bool {
+        let Some(hwnd) = self.lock.as_ref().and_then(|l| crate::window::find(&l.target)) else {
+            return true;
+        };
+        if self.borrow.is_none() {
+            let since = Instant::now();
+            while input::left_or_mods_down() && since.elapsed() < MODS_PATIENCE {
+                if !self.waiter.wait(PAUSE_POLL) {
+                    return false;
+                }
+            }
+            let (prev, cursor) = (input::foreground_window(), input::cursor_pos());
+            if !crate::window::bring_to_front(hwnd) {
+                return true;
+            }
+            self.borrow = Some(Borrow { prev, cursor, since: Instant::now() });
+        } else if !crate::window::bring_to_front(hwnd) {
+            return true;
+        }
+        crate::hooks::hold_physical(Some(HOLD_LEASE));
+        self.waiter.wait(FOCUS_SETTLE)
+    }
+
+    /// Hand focus and the cursor back to where the user was.
+    fn give_back(&mut self) {
+        let Some(b) = self.borrow.take() else { return };
+        if b.prev != 0 && b.prev != input::foreground_window() {
+            crate::window::bring_to_front(b.prev);
+        }
+        input::set_cursor(b.cursor.0, b.cursor.1);
+        crate::hooks::hold_physical(None);
+    }
+
+    /// While borrowing: renew the input hold, or give the user a turn if
+    /// the app has been in front a while. Returns false if cancelled.
+    fn keep_borrow(&mut self) -> bool {
+        let Some(b) = &self.borrow else { return true };
+        if b.since.elapsed() >= BORROW_MAX && self.nothing_held() {
+            self.give_back();
+            return self.waiter.wait(BORROW_BREATHER);
+        }
+        crate::hooks::hold_physical(Some(HOLD_LEASE));
+        true
+    }
+
     fn send(&mut self, events: &[windows::Win32::UI::Input::KeyboardAndMouse::INPUT]) {
         if (input::send(events) as usize) < events.len() {
             self.blocked += 1;
@@ -665,6 +779,9 @@ impl Player<'_> {
 
     /// Returns false when cancelled.
     fn run(&mut self, step: &Step) -> bool {
+        if !self.keep_borrow() {
+            return false;
+        }
         let sends = match step {
             Step::Key { .. } | Step::Text { .. } => Sends::Keys,
             Step::Click { at, at_found, .. } => Sends::MouseAt(if *at_found { self.found.or(*at) } else { *at }),
@@ -859,6 +976,7 @@ impl Player<'_> {
                     }
                 };
                 let start = Instant::now();
+                let mut first = true;
                 // Polling isn't scaled by playback speed: the screen is the screen.
                 let poll = Duration::from_secs_f64(poll_ms.clamp(16.0, 10_000.0) / 1000.0);
                 loop {
@@ -867,6 +985,10 @@ impl Player<'_> {
                             self.found = Some(crate::watch::found_point(condition, &c, *region));
                             return true;
                         }
+                    }
+                    // Not there on the first look: hand focus back while waiting.
+                    if std::mem::take(&mut first) && self.nothing_held() {
+                        self.give_back();
                     }
                     if *timeout_ms > 0.0 && start.elapsed().as_secs_f64() * 1000.0 >= *timeout_ms {
                         if *on_timeout == OnTimeout::Stop {

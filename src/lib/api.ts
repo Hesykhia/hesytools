@@ -274,6 +274,8 @@ export interface Macro {
   hotkey: string | null;
   /** Only send input while this app is in front. */
   onlyIn?: WindowTarget | null;
+  /** With onlyIn: bring that app forward for the steps that need it, then hand focus back. */
+  bringForward?: boolean;
   updatedAt: number;
 }
 

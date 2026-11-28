@@ -180,6 +180,19 @@ pub fn cursor_pos() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// Put the cursor somewhere without sending a mouse event.
+pub fn set_cursor(x: i32, y: i32) {
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y) };
+}
+
+/// Is the left button or Shift/Ctrl/Alt/Win down right now? (A held right
+/// button is usually a game camera, so it doesn't count.)
+pub fn left_or_mods_down() -> bool {
+    [VK_LBUTTON, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0)
+}
+
 /// Top-level window under a screen point, as a raw handle value.
 pub fn root_window_at(x: i32, y: i32) -> isize {
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
