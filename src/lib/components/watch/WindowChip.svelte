@@ -5,9 +5,11 @@
   import { api, errorText, type Region, type WindowInfo, type WindowTarget } from "$lib/api";
   import { toast } from "$lib/toast.svelte";
   import Popover from "../ui/Popover.svelte";
+  import { followOffset, useFollow } from "$lib/follow";
 
   let { window: target = $bindable(), region = $bindable() }: { window: WindowTarget | null | undefined; region: Region } = $props();
 
+  const follow = useFollow();
   let windows = $state<WindowInfo[]>([]);
   async function refresh() {
     try {
@@ -24,14 +26,19 @@
   async function choose(next: WindowInfo | null, close: () => void) {
     close();
     const prev = target ? await api.findWindow($state.snapshot(target)) : null;
+    // A macro's screen positions may be stored from where its app's window used to be.
+    const [dx, dy] = await followOffset(follow);
     if (has()) {
       // Back to screen coordinates first (if the old window is around), then into the new window's.
-      let x = region.x + (prev?.x ?? 0);
-      let y = region.y + (prev?.y ?? 0);
+      let x = region.x + (prev?.x ?? dx);
+      let y = region.y + (prev?.y ?? dy);
       if (target && !prev) x = y = NaN;
       if (next) {
         x -= next.x;
         y -= next.y;
+      } else {
+        x -= dx;
+        y -= dy;
       }
       const inside = !next || (x >= 0 && y >= 0 && x + region.w <= next.w && y + region.h <= next.h);
       if (Number.isFinite(x) && inside) region = { ...region, x, y };

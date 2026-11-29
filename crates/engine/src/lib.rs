@@ -5,6 +5,7 @@ pub mod applock;
 pub mod capture;
 pub mod clicker;
 pub mod elevation;
+pub mod follow;
 pub mod hooks;
 pub mod hotkey;
 pub mod imagematch;

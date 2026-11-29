@@ -10,11 +10,23 @@
   import Popover from "../ui/Popover.svelte";
   import StepList from "./StepList.svelte";
   import ClickMap from "./ClickMap.svelte";
+  import { provideFollow } from "$lib/follow";
 
   let { source, onback }: { source: Macro; onback: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
   let m = $state<Macro>($state.snapshot(source));
+
+  // Points and areas picked now are stored relative to where the app's
+  // window was when the macro was made, so playback can follow the window.
+  provideFollow({
+    offset: async () => {
+      if (!m.onlyIn) return [0, 0];
+      const r = await api.macroOffset($state.snapshot(m));
+      if (!m.origin && r.origin) m.origin = r.origin;
+      return r.offset;
+    },
+  });
 
   // ── Autosave (debounced) ────────────────────────────────────────────────
   let lastSaved = JSON.stringify(m);
@@ -148,7 +160,14 @@
             </div>
           {/snippet}
         </Popover>
-        <OnlyInChip value={m.onlyIn} onchange={(v) => (m.onlyIn = v)} what="keys or clicks" />
+        <OnlyInChip
+          value={m.onlyIn}
+          onchange={(v) => {
+            if (v?.exe.toLowerCase() !== m.onlyIn?.exe.toLowerCase()) m.origin = null;
+            m.onlyIn = v;
+          }}
+          what="keys or clicks"
+          follows />
       </p>
 
       <div class="hotkey-row">

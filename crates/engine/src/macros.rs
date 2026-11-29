@@ -156,6 +156,9 @@ pub struct Macro {
     /// Only send input while this app is in front (and, for mouse steps,
     /// under the pointer); otherwise wait for it.
     pub only_in: Option<crate::window::WindowTarget>,
+    /// Where `only_in`'s window was (top-left) when the screen positions
+    /// were made; playback follows the window from there.
+    pub origin: Option<(i32, i32)>,
     /// Unix millis, for sorting.
     pub updated_at: u64,
 }
@@ -170,6 +173,7 @@ impl Default for Macro {
             repeat: 1,
             hotkey: None,
             only_in: None,
+            origin: None,
             updated_at: 0,
         }
     }
@@ -472,6 +476,7 @@ pub fn play_with(
     let mut p = Player {
         waiter,
         lock: m.only_in.clone().map(crate::applock::AppLock::new),
+        follow: crate::follow::Follow::new(m),
         on_wait: &mut on_wait,
         resolve,
         depth: 0,
@@ -532,6 +537,8 @@ enum Sends {
 struct Player<'a> {
     waiter: &'a Waiter,
     lock: Option<crate::applock::AppLock>,
+    /// Shifts screen positions to wherever the app's window is now.
+    follow: Option<crate::follow::Follow>,
     on_wait: &'a mut dyn FnMut(bool),
     /// Looks up a saved macro for Run macro steps.
     resolve: &'a dyn Fn(&str) -> Option<Macro>,
@@ -665,12 +672,27 @@ impl Player<'_> {
 
     /// Returns false when cancelled.
     fn run(&mut self, step: &Step) -> bool {
+        // Only steps with screen positions need to know where the window is.
+        let uses_screen = match step {
+            Step::Click { at, .. } => at.is_some(),
+            Step::Move { .. } | Step::Path { .. } => true,
+            Step::WaitFor { window, .. } | Step::If { window, .. } | Step::RepeatUntil { window, .. } => window.is_none(),
+            _ => false,
+        };
+        let (dx, dy) = match &mut self.follow {
+            Some(f) if uses_screen => f.offset(),
+            _ => (0, 0),
+        };
+        let sh = |(x, y): (i32, i32)| (x + dx, y + dy);
+        let area = |r: &Region, window: &Option<crate::window::WindowTarget>| {
+            if window.is_some() { *r } else { Region { x: r.x + dx, y: r.y + dy, ..*r } }
+        };
         let sends = match step {
             Step::Key { .. } | Step::Text { .. } => Sends::Keys,
-            Step::Click { at, at_found, .. } => Sends::MouseAt(if *at_found { self.found.or(*at) } else { *at }),
+            Step::Click { at, at_found, .. } => Sends::MouseAt(if *at_found { self.found.or(at.map(sh)) } else { at.map(sh) }),
             Step::Scroll { .. } => Sends::MouseAt(None),
-            Step::Move { x, y } => Sends::MouseAt(Some((*x, *y))),
-            Step::Path { points } => Sends::MouseAt(points.first().map(|p| (p.x, p.y))),
+            Step::Move { x, y } => Sends::MouseAt(Some(sh((*x, *y)))),
+            Step::Path { points } => Sends::MouseAt(points.first().map(|p| sh((p.x, p.y)))),
             Step::Wait { .. }
             | Step::RandomWait { .. }
             | Step::WaitFor { .. }
@@ -705,7 +727,7 @@ impl Player<'_> {
                 }
             },
             Step::Click { button, action, hold_ms, at, at_found } => {
-                let at = if *at_found { self.found.or(*at) } else { *at };
+                let at = if *at_found { self.found.or(at.map(sh)) } else { at.map(sh) };
                 if let Some((x, y)) = at {
                     // Games (Roblox especially) only update which button is
                     // under the cursor on a frame where the mouse moved, so a
@@ -736,7 +758,8 @@ impl Player<'_> {
                 }
             }
             Step::Move { x, y } => {
-                self.send(&[input::move_abs_event(*x, *y)]);
+                let (x, y) = sh((*x, *y));
+                self.send(&[input::move_abs_event(x, y)]);
                 true
             }
             Step::Path { points } => {
@@ -752,7 +775,8 @@ impl Player<'_> {
                     if !self.waiter.wait_until(start + self.scaled(pt.t)) {
                         return false;
                     }
-                    self.send(&[input::move_abs_event(pt.x, pt.y)]);
+                    let (x, y) = sh((pt.x, pt.y));
+                    self.send(&[input::move_abs_event(x, y)]);
                 }
                 true
             }
@@ -766,7 +790,7 @@ impl Player<'_> {
                 let ms = lo + (hi - lo) * self.random();
                 self.wait(self.scaled(ms))
             }
-            Step::If { region, window, condition, then, otherwise } => match self.look(*region, window, condition) {
+            Step::If { region, window, condition, then, otherwise } => match self.look(area(region, window), window, condition) {
                 Ok(matched) => {
                     let branch = if matched { then } else { otherwise };
                     branch.iter().all(|s| self.run(s))
@@ -777,6 +801,7 @@ impl Player<'_> {
                 }
             },
             Step::RepeatUntil { region, window, condition, steps, max } => {
+                let region = &area(region, window);
                 let mut w = match Watcher::new(*region, condition.clone()) {
                     Ok(w) => w.in_window(window.clone()),
                     Err(e) => {
@@ -819,6 +844,8 @@ impl Player<'_> {
                     return false;
                 };
                 let speed = std::mem::replace(&mut self.speed, inner.speed.clamp(0.05, 20.0));
+                // Its positions follow its own app's window, if it has one.
+                let follow = std::mem::replace(&mut self.follow, crate::follow::Follow::new(&inner));
                 self.depth += 1;
                 let mut round = 0u32;
                 let ok = loop {
@@ -835,6 +862,7 @@ impl Player<'_> {
                 };
                 self.depth -= 1;
                 self.speed = speed;
+                self.follow = follow;
                 ok
             }
             Step::Stop => {
@@ -851,6 +879,7 @@ impl Player<'_> {
                 true
             }
             Step::WaitFor { region, condition, timeout_ms, poll_ms, on_timeout, window } => {
+                let region = &area(region, window);
                 let mut w = match Watcher::new(*region, condition.clone()) {
                     Ok(w) => w.in_window(window.clone()),
                     Err(e) => {

@@ -9,11 +9,14 @@
     value,
     onchange,
     what = "clicks",
+    follows = false,
   }: {
     value: WindowTarget | null | undefined;
     onchange: (v: WindowTarget | null) => void;
     /** "clicks" or "keys and clicks", for the explanation. */
     what?: string;
+    /** Clicks and areas move with the app's window (macros). */
+    follows?: boolean;
   } = $props();
 
   let windows = $state<WindowInfo[]>([]);
@@ -60,6 +63,7 @@
     <p class="note">
       No {what} go out unless that app is in front and under the pointer. Tab away or hover the taskbar and it waits, then
       carries on when you're back.
+      {#if follows}Clicks and areas follow its window, even onto another monitor.{/if}
     </p>
   {/snippet}
 </Popover>

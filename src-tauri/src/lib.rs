@@ -863,6 +863,7 @@ fn save_macro(app: AppHandle, a: AppState, mut entry: Macro) -> Result<Macro, St
     if entry.name.is_empty() {
         entry.name = "Untitled macro".into();
     }
+    settle_origin(&a, &mut entry);
     entry.updated_at = macro_store::now_ms();
     a.macro_store.save(&entry)?;
     {
@@ -872,6 +873,35 @@ fn save_macro(app: AppHandle, a: AppState, mut entry: Macro) -> Result<Macro, St
     }
     apply_hotkeys(&a);
     Ok(entry)
+}
+
+/// A macro tied to an app keeps where that app's window was when its screen
+/// positions were made, so playback can follow the window. Kept from the
+/// saved copy while it's the same app; otherwise taken (or guessed) now.
+fn settle_origin(a: &App, entry: &mut Macro) {
+    if entry.only_in.is_none() || entry.origin.is_some() {
+        return;
+    }
+    let exe = |m: &Macro| m.only_in.as_ref().map(|t| t.exe.to_lowercase());
+    let saved = a.macros.lock().iter().find(|m| m.id == entry.id).filter(|m| exe(m) == exe(entry)).and_then(|m| m.origin);
+    entry.origin = saved.or_else(|| engine::follow::Follow::new(entry).and_then(|mut f| f.origin()));
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MacroOffset {
+    /// Add to the macro's screen positions to get where they are right now.
+    offset: (i32, i32),
+    origin: Option<(i32, i32)>,
+}
+
+/// How far the macro's app window has moved since its positions were made,
+/// so points and areas picked now can be stored the same way.
+#[tauri::command]
+fn macro_offset(a: AppState, mut entry: Macro) -> MacroOffset {
+    settle_origin(&a, &mut entry);
+    let offset = engine::follow::Follow::new(&entry).map_or((0, 0), |mut f| f.offset());
+    MacroOffset { offset, origin: entry.origin }
 }
 
 /// Import old hesytools v4 macro files: (file name, JSON contents) pairs.
@@ -1485,6 +1515,7 @@ pub fn run() {
             soul_helper_version,
             forget_dev_code,
             pick_point,
+            macro_offset,
             cancel_pick,
             clicker_toggle,
             clicker_status,

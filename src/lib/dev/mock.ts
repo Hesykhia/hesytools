@@ -242,6 +242,8 @@ export function install() {
         case "capture_hotkey":
           await new Promise((r) => setTimeout(r, 900));
           return "F10";
+        case "macro_offset":
+          return { offset: [0, 0], origin: a.entry?.onlyIn ? [0, 0] : null };
         case "pick_point":
           await new Promise((r) => setTimeout(r, 900));
           return [1280, 720];

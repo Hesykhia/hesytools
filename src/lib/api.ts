@@ -274,6 +274,8 @@ export interface Macro {
   hotkey: string | null;
   /** Only send input while this app is in front. */
   onlyIn?: WindowTarget | null;
+  /** Where that app's window was when the positions were made (set by the backend). */
+  origin?: [number, number] | null;
   updatedAt: number;
 }
 
@@ -355,6 +357,7 @@ export const api = {
   cancelCapture: () => invoke<void>("cancel_capture"),
   windowInput: (input: { vk?: number; button?: number; down: boolean }) => invoke<void>("window_input", input),
   pickPoint: () => invoke<[number, number] | null>("pick_point"),
+  macroOffset: (entry: Macro) => invoke<{ offset: [number, number]; origin: [number, number] | null }>("macro_offset", { entry }),
   cancelPick: () => invoke<void>("cancel_pick"),
   clickerToggle: () => invoke<boolean>("clicker_toggle"),
   clickerStatus: () => invoke<ClickerStatus>("clicker_status"),

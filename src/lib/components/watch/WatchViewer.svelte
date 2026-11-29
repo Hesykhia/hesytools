@@ -3,6 +3,7 @@
   // and whether the condition matches right now.
   import { onDestroy } from "svelte";
   import { api, errorText, type Condition, type Region, type ViewerCheck, type WindowTarget } from "$lib/api";
+  import { followOffset, useFollow } from "$lib/follow";
 
   let {
     region,
@@ -20,6 +21,7 @@
     onpickcolor?: (dx: number, dy: number, rgb: [number, number, number]) => void;
   } = $props();
 
+  const follow = useFollow();
   const TICK_MS = 300;
   const id = Math.random().toString(36).slice(2);
   const MAX_W = 560;
@@ -44,7 +46,10 @@
     if (busy || !region || document.hidden) return;
     busy = true;
     try {
-      const c = await api.viewerCheck(id, $state.snapshot(region), $state.snapshot(condition), $state.snapshot(window) ?? null);
+      // In a macro that follows its app, a screen area moves with the window.
+      const [dx, dy] = window ? [0, 0] : await followOffset(follow);
+      const r = { ...$state.snapshot(region), x: region.x + dx, y: region.y + dy };
+      const c = await api.viewerCheck(id, r, $state.snapshot(condition), $state.snapshot(window) ?? null);
       check = c;
       error = "";
       stats = { checks: stats.checks + 1, ocrRuns: stats.ocrRuns + (c.ocrRan ? 1 : 0) };

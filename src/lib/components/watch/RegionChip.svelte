@@ -1,8 +1,10 @@
 <script lang="ts">
   import { api, errorText, type Region, type WindowTarget } from "$lib/api";
   import { toast } from "$lib/toast.svelte";
+  import { followOffset, useFollow } from "$lib/follow";
 
   let { region = $bindable(), window = null }: { region: Region; window?: WindowTarget | null } = $props();
+  const follow = useFollow();
   let picking = $state(false);
   let has = $derived(region.w > 0 && region.h > 0);
 
@@ -12,7 +14,8 @@
       const r = await api.pickRegion();
       if (!r) return;
       if (!window) {
-        region = r;
+        const [dx, dy] = await followOffset(follow);
+        region = { ...r, x: r.x - dx, y: r.y - dy };
         return;
       }
       // App-only watch: store the area relative to that window.

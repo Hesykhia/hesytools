@@ -12,6 +12,7 @@
   import WatchViewer from "../watch/WatchViewer.svelte";
   import WindowChip from "../watch/WindowChip.svelte";
   import { activity } from "$lib/activity.svelte";
+  import { followOffset, useFollow } from "$lib/follow";
 
   let {
     steps,
@@ -73,12 +74,15 @@
     }
   }
 
+  const follow = useFollow();
   let picking = $state(-1);
   async function pickInto(i: number) {
     picking = i;
     try {
-      const p = await api.pickPoint();
-      if (!p) return;
+      const picked = await api.pickPoint();
+      if (!picked) return;
+      const [dx, dy] = await followOffset(follow);
+      const p: [number, number] = [picked[0] - dx, picked[1] - dy];
       const s = steps[i];
       if (s.type === "click") {
         s.at = p;
