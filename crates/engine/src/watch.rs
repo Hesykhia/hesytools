@@ -6,7 +6,7 @@
 
 use crate::capture::{self, Frame, Region};
 use crate::imagematch::{self, Gray, Template};
-use crate::ocr::Ocr;
+use crate::ocr::{Ocr, Pass};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -172,7 +172,10 @@ impl Watcher {
                 } else {
                     let ocr = self.ocr.as_ref().ok_or("OCR not initialised")?;
                     let t = Instant::now();
-                    let text = ocr.read(&frame)?;
+                    let text = match cond {
+                        Condition::Number { .. } => read_for_numbers(ocr, &frame)?,
+                        _ => ocr.read(&frame)?,
+                    };
                     let ocr_ms = t.elapsed().as_secs_f64() * 1000.0;
                     let numbers = parse_numbers(&text);
                     let hit = match cond {
@@ -283,6 +286,45 @@ fn compare(n: f64, op: Cmp, v: f64) -> bool {
     }
 }
 
+/// Text for a number check. Outlined game text often loses its decimal
+/// point in one way of preparing the image ("1.1M" read as "11M") but keeps
+/// it in another, so the passes vote.
+pub fn read_for_numbers(ocr: &Ocr, frame: &Frame) -> Result<String, String> {
+    let mut reads = Vec::with_capacity(3);
+    for pass in [Pass::Whiteness, Pass::Plain, Pass::Inverted] {
+        reads.push(ocr.read_pass(frame, pass)?);
+        // The first two agreeing settles it.
+        if reads.len() == 2 && !parse_numbers(&reads[0]).is_empty() && parse_numbers(&reads[0]) == parse_numbers(&reads[1]) {
+            break;
+        }
+    }
+    Ok(pick_reading(reads))
+}
+
+/// A reading that is another one plus a decimal point (dots get lost far
+/// more often than they appear from nowhere); else the one most passes agree
+/// on; else one with a decimal point; else the first with a number in it.
+fn pick_reading(reads: Vec<String>) -> String {
+    let parsed: Vec<Vec<f64>> = reads.iter().map(|t| parse_numbers(t)).collect();
+    let with_numbers: Vec<usize> = (0..reads.len()).filter(|i| !parsed[*i].is_empty()).collect();
+    let has_dot = |t: &str| {
+        let c: Vec<char> = t.chars().collect();
+        c.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == '.' && w[2].is_ascii_digit())
+    };
+    let squash = |t: &str| t.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let kept_dot = with_numbers.iter().find(|i| {
+        has_dot(&reads[**i])
+            && with_numbers.iter().any(|j| j != *i && !has_dot(&reads[*j]) && squash(&reads[*j]) == squash(&reads[**i]))
+    });
+    let agreed = || with_numbers.iter().find(|i| with_numbers.iter().filter(|j| parsed[**j] == parsed[**i]).count() >= 2);
+    let dotted = || with_numbers.iter().find(|i| has_dot(&reads[**i]));
+    let best = kept_dot.or_else(agreed).or_else(dotted).or(with_numbers.first()).copied();
+    match best {
+        Some(i) => reads[i].clone(),
+        None => reads.into_iter().find(|t| !t.trim().is_empty()).unwrap_or_default(),
+    }
+}
+
 /// First number in the text.
 pub fn parse_number(text: &str) -> Option<f64> {
     parse_numbers(text).into_iter().next()
@@ -301,14 +343,22 @@ pub fn parse_numbers(text: &str) -> Vec<f64> {
         }
         let negative = i > 0 && s[i - 1] == '-';
         let mut num = String::new();
-        // Integer part with optional thousands separators.
-        while i < s.len() && (s[i].is_ascii_digit() || (s[i] == ',' && s.get(i + 1).is_some_and(|c| c.is_ascii_digit()))) {
+        // Integer part with optional thousands separators (groups of three).
+        let digits_at = |j: usize| s[j.min(s.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
+        while i < s.len() && (s[i].is_ascii_digit() || (s[i] == ',' && digits_at(i + 1) == 3)) {
             if s[i] != ',' {
                 num.push(s[i]);
             }
             i += 1;
         }
-        if i < s.len() && s[i] == '.' && s.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+        // OCR often turns the dot of "1.1M" into a comma, apostrophe or
+        // colon; before a K/M/B/T suffix that can only be a decimal point.
+        let decimal_mark = i < s.len()
+            && (s[i] == '.'
+                || ([',', '\'', '’', ':', ';'].contains(&s[i])
+                    && digits_at(i + 1) > 0
+                    && s.get(i + 1 + digits_at(i + 1)).is_some_and(|c| "kKmMbBtTqQ".contains(*c))));
+        if decimal_mark && s.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
             num.push('.');
             i += 1;
             while i < s.len() && s[i].is_ascii_digit() {
@@ -379,6 +429,24 @@ mod tests {
         assert_eq!(parse_number("-40 hp"), Some(-40.0));
         assert_eq!(parse_number("no digits"), None);
         assert_eq!(parse_numbers("WAVE 12\n1.25e+25 · 3.5K"), vec![12.0, 1.25e25, 3500.0]);
+        // OCR's versions of a decimal point before a suffix.
+        assert_eq!(parse_number("$1,1M"), Some(1_100_000.0));
+        assert_eq!(parse_number("12'5K"), Some(12_500.0));
+        assert_eq!(parse_number("12:5k"), Some(12_500.0));
+        assert_eq!(parse_number("1,100M"), Some(1.1e9));
+        assert_eq!(parse_numbers("12:30 left"), vec![12.0, 30.0]);
+    }
+
+    #[test]
+    fn lost_decimal_points() {
+        let p = |r: &[&str]| pick_reading(r.iter().map(|s| s.to_string()).collect());
+        // Two passes dropped the dot; the one that kept it wins.
+        assert_eq!(p(&["11M", "1.1M", "11M"]), "1.1M");
+        assert_eq!(p(&["Coins:11M", "Coins:1.1M", "Coins:11M"]), "Coins:1.1M");
+        // Otherwise the majority.
+        assert_eq!(p(&["3.76B", "3175B", "3.76B"]), "3.76B");
+        assert_eq!(p(&["", "12.5K", ""]), "12.5K");
+        assert_eq!(p(&["", "", ""]), "");
     }
 
     #[test]
